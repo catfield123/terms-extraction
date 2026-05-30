@@ -4,7 +4,7 @@ import base64
 import json
 import logging
 import time
-from typing import cast
+from typing import Any, cast
 
 import httpx
 from openai import APITimeoutError, AsyncOpenAI
@@ -15,15 +15,22 @@ from doc_extractor.config import Settings
 from doc_extractor.exceptions import ExtractionParseError, InferenceTimeoutError
 from doc_extractor.prompts import (
     EXTRACTION_INSTRUCTION,
-    EXTRACTION_RESPONSE_MODEL,
     PROMPT_VERSION,
     build_json_schema_response_format,
 )
 from doc_extractor.schemas.extraction import PageExtractionResult
 
-__all__ = ["VllmInferenceClient", "parse_extraction_response"]
+__all__ = [
+    "VLLM_REQUEST_EXTRA_BODY",
+    "VllmInferenceClient",
+    "extract_message_text",
+    "parse_extraction_response",
+]
 
 logger = logging.getLogger(__name__)
+
+# Qwen3.5: disable thinking — we need plain JSON in message.content, not chain-of-thought.
+VLLM_REQUEST_EXTRA_BODY: dict[str, Any] = {"chat_template_kwargs": {"enable_thinking": False}}
 
 
 def parse_extraction_response(raw: str) -> PageExtractionResult:
@@ -43,6 +50,19 @@ def parse_extraction_response(raw: str) -> PageExtractionResult:
     except (json.JSONDecodeError, ValueError) as exc:
         msg = f"Failed to parse extraction response: {exc}"
         raise ExtractionParseError(msg) from exc
+
+
+def extract_message_text(message: object) -> str:
+    """Return model output text from a chat completion message.
+
+    Args:
+        message: Chat completion message from the API.
+
+    Returns:
+        Text payload to parse as JSON, or empty string.
+    """
+    content = getattr(message, "content", None) or ""
+    return content if isinstance(content, str) else ""
 
 
 def _build_messages(image_url: str) -> list[ChatCompletionUserMessageParam]:
@@ -94,43 +114,10 @@ class VllmInferenceClient:
                 timeout=settings.vllm_timeout_sec,
             )
 
-    async def _call_structured_parse(self, image_url: str) -> PageExtractionResult:
-        """Call vLLM using OpenAI structured output with a Pydantic schema.
+    async def _call_json_schema(self, image_url: str) -> PageExtractionResult:
+        """Call vLLM chat completions with json_schema structured output.
 
-        Args:
-            image_url: Data URI for the page image.
-
-        Returns:
-            Parsed and validated extraction result.
-
-        Raises:
-            ExtractionParseError: If the model response cannot be parsed.
-            InferenceTimeoutError: If the request times out.
-        """
-        try:
-            completion = await self._client.beta.chat.completions.parse(
-                model=self._settings.vllm_model,
-                messages=_build_messages(image_url),
-                response_format=EXTRACTION_RESPONSE_MODEL,
-                temperature=0,
-                max_tokens=self._settings.vllm_max_tokens,
-            )
-        except APITimeoutError as exc:
-            msg = "Inference request timed out"
-            raise InferenceTimeoutError(msg) from exc
-
-        message = completion.choices[0].message
-        if message.parsed is not None:
-            return message.parsed
-
-        if message.content:
-            return parse_extraction_response(message.content)
-
-        msg = "Model returned empty structured output"
-        raise ExtractionParseError(msg)
-
-    async def _call_json_schema_fallback(self, image_url: str) -> PageExtractionResult:
-        """Fallback request using explicit json_schema response_format dict.
+        Uses the standard OpenAI-compatible endpoint supported by vLLM 0.20+.
 
         Args:
             image_url: Data URI for the page image.
@@ -152,13 +139,17 @@ class VllmInferenceClient:
                 ),
                 temperature=0,
                 max_tokens=self._settings.vllm_max_tokens,
+                extra_body=VLLM_REQUEST_EXTRA_BODY,
             )
         except APITimeoutError as exc:
             msg = "Inference request timed out"
             raise InferenceTimeoutError(msg) from exc
 
-        content = response.choices[0].message.content or ""
-        return parse_extraction_response(content)
+        raw = extract_message_text(response.choices[0].message)
+        if not raw:
+            msg = "Model returned empty structured output"
+            raise ExtractionParseError(msg)
+        return parse_extraction_response(raw)
 
     async def extract_page(self, image_png: bytes) -> PageExtractionResult:
         """Extract terms and abbreviations from a page image.
@@ -182,28 +173,13 @@ class VllmInferenceClient:
         for attempt in range(1, attempts + 1):
             started = time.perf_counter()
             try:
-                if attempt == 1:
-                    result = await self._call_structured_parse(image_url)
-                else:
-                    result = await self._call_json_schema_fallback(image_url)
+                result = await self._call_json_schema(image_url)
             except InferenceTimeoutError:
                 raise
             except ExtractionParseError as exc:
                 last_error = exc
                 logger.warning("Parse failed on attempt %d/%d: %s", attempt, attempts, exc)
                 continue
-            except Exception as exc:
-                logger.warning(
-                    "Structured parse failed on attempt %d/%d, using json_schema fallback: %s",
-                    attempt,
-                    attempts,
-                    exc,
-                )
-                try:
-                    result = await self._call_json_schema_fallback(image_url)
-                except ExtractionParseError as parse_exc:
-                    last_error = parse_exc
-                    continue
 
             elapsed = time.perf_counter() - started
             logger.info(

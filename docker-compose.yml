@@ -14,7 +14,7 @@ services:
       retries: 10
 
   vllm:
-    image: vllm/vllm-openai:${VLLM_IMAGE_TAG:-v0.8.5}
+    image: vllm/vllm-openai:v0.20.0
     ipc: host
     command:
       - --model
@@ -26,11 +26,11 @@ services:
       - --tensor-parallel-size
       - "1"
       - --max-model-len
-      - "${VLLM_MAX_MODEL_LEN:-8192}"
+      - "8192"
       - --gpu-memory-utilization
-      - "${VLLM_GPU_MEMORY_UTILIZATION:-0.85}"
-      - --reasoning-parser
-      - qwen3
+      - "0.85"
+      - --default-chat-template-kwargs
+      - '{"enable_thinking": false}'
       - --mm-processor-cache-type
       - shm
     volumes:
