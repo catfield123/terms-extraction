@@ -1,0 +1,62 @@
+# Optional TLS overlay for production-like deployments.
+# Usage: docker compose -f docker-compose.yml -f docker-compose.ssl.yml up --build
+#
+# Generate or place certificates under ./certs/ before starting (see .env.example).
+
+services:
+  postgres:
+    command:
+      - postgres
+      - -c
+      - ssl=on
+      - -c
+      - ssl_cert_file=/var/lib/postgresql/certs/server.crt
+      - -c
+      - ssl_key_file=/var/lib/postgresql/certs/server.key
+      - -c
+      - ssl_ca_file=/var/lib/postgresql/certs/ca.crt
+    volumes:
+      - ./certs/postgres:/var/lib/postgresql/certs:ro
+
+  vllm:
+    command:
+      - --model
+      - ${VLLM_MODEL:-Qwen/Qwen3.5-4B}
+      - --host
+      - "0.0.0.0"
+      - --port
+      - "8000"
+      - --tensor-parallel-size
+      - "1"
+      - --max-model-len
+      - "${VLLM_MAX_MODEL_LEN:-8192}"
+      - --gpu-memory-utilization
+      - "${VLLM_GPU_MEMORY_UTILIZATION:-0.85}"
+      - --reasoning-parser
+      - qwen3
+      - --mm-processor-cache-type
+      - shm
+      - --ssl-certfile
+      - /certs/vllm/server.crt
+      - --ssl-keyfile
+      - /certs/vllm/server.key
+    volumes:
+      - hf_cache:/root/.cache/huggingface
+      - ./certs/vllm:/certs/vllm:ro
+
+  migrate:
+    environment:
+      POSTGRES_SSL_ENABLED: "true"
+      POSTGRES_SSL_CA_CERT: /app/certs/postgres/ca.crt
+    volumes:
+      - ./certs:/app/certs:ro
+
+  worker:
+    environment:
+      POSTGRES_SSL_ENABLED: "true"
+      POSTGRES_SSL_CA_CERT: /app/certs/postgres/ca.crt
+      VLLM_SSL_ENABLED: "true"
+      VLLM_SSL_CA_CERT: /app/certs/vllm/ca.crt
+      VLLM_BASE_URL: https://vllm:8000/v1
+    volumes:
+      - ./certs:/app/certs:ro
