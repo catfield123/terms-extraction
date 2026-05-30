@@ -41,7 +41,7 @@ services:
       - --ssl-keyfile
       - /certs/vllm/server.key
     volumes:
-      - hf_cache:/root/.cache/huggingface
+      - ${HF_CACHE_HOST_PATH:-hf_cache}:/root/.cache/huggingface
       - ./certs/vllm:/certs/vllm:ro
 
   migrate:

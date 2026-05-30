@@ -57,6 +57,21 @@ pip install -r requirements.txt
 PYTHONPATH=src pytest
 ```
 
+## Кэш Hugging Face (vLLM)
+
+По умолчанию модель кэшируется в Docker volume `hf_cache` (ничего на хосте настраивать не нужно).
+
+Чтобы хранить веса на хосте или переиспользовать уже скачанный кэш, в `.env`:
+
+```env
+HF_CACHE_HOST_PATH=./hf_cache
+# или уже существующий кэш:
+# HF_CACHE_HOST_PATH=/home/you/.cache/huggingface
+```
+
+В контейнере vLLM кэш всегда в `/root/.cache/huggingface`.  
+`HF_CACHE_HOST_PATH` — путь на хосте; если не задан, используется Docker volume `hf_cache`.
+
 ## TLS / SSL (опционально)
 
 По умолчанию всё работает **без TLS** (демо из коробки).

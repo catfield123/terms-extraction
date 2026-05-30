@@ -34,7 +34,8 @@ services:
       - --mm-processor-cache-type
       - shm
     volumes:
-      - hf_cache:/root/.cache/huggingface
+      # HF_CACHE_HOST_PATH: host dir/path, or named volume "hf_cache" when unset
+      - ${HF_CACHE_HOST_PATH:-hf_cache}:/root/.cache/huggingface
     ports:
       - "8000:8000"
     healthcheck:
